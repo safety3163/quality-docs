@@ -1940,6 +1940,37 @@ rec.onend = function(){
 
   function fillField(id, val){ var el = document.getElementById(id); if(el && val) el.value = val; }
 
+  // GAS returns 'server_busy' when it could not get its script lock within
+  // 10s — i.e. another request (often a previous AI read that is still
+  // running on the server after the browser gave up on it) is in progress.
+  // That is temporary, so wait and retry automatically instead of making the
+  // user tap again and again.
+  var AI_BUSY_WAITS = [5000, 10000, 20000];
+  function waitAbortable(ms, signal){
+    return new Promise(function(resolve, reject){
+      if(signal && signal.aborted){ var e0 = new Error('aborted'); e0.name = 'AbortError'; reject(e0); return; }
+      var t = setTimeout(resolve, ms);
+      if(signal) signal.addEventListener('abort', function(){
+        clearTimeout(t);
+        var e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+      }, { once:true });
+    });
+  }
+  function aiExtractWithRetry(images, signal, onBusy){
+    var attempt = 0;
+    function tryOnce(){
+      return withTimeout(apiPost('aiExtract', { images: images }, { signal: signal }), 90000).then(function(resp){
+        if(resp && resp.ok !== true && resp.error === 'server_busy' && attempt < AI_BUSY_WAITS.length){
+          var wait = AI_BUSY_WAITS[attempt++];
+          onBusy(attempt, AI_BUSY_WAITS.length, wait);
+          return waitAbortable(wait, signal).then(tryOnce);
+        }
+        return resp;
+      });
+    }
+    return tryOnce();
+  }
+
   function runAiExtract(){
     if(!pendingAiBlobs || !pendingAiBlobs.length){ showToast('画像の準備中です。少し待ってからもう一度お試しください。'); return; }
     var btn = document.getElementById('aiExtractBtn');
@@ -1955,15 +1986,25 @@ rec.onend = function(){
     Promise.all(pendingAiBlobs.map(function(b){
       return blobToBase64(b).then(function(base64){ return { base64: base64, mimeType: b.type || 'image/jpeg' }; });
     })).then(function(images){
-      // 30s, not the usual 15s, because Gemini's own vision-model latency on
-      // a multi-page document can comfortably exceed the 15s cap used for
-      // the much lighter toggle/delete requests.
-      return withTimeout(apiPost('aiExtract', { images: images }, { signal: signal }), 60000);
+      // 90s per try, not the usual 15s: Gemini's vision-model latency on a
+      // multi-page PDF can exceed 60s, and giving up early leaves the server
+      // still holding its lock, so the next tap would only get server_busy.
+      return aiExtractWithRetry(images, signal, function(n, max, wait){
+        var st = document.getElementById('aiStatus');
+        if(st) st.innerHTML = '<span class="spinner"></span>サーバーが混み合っています。'+Math.round(wait/1000)+'秒後に自動で再試行します（'+n+'/'+max+'）…';
+        setTimeout(function(){
+          var st2 = document.getElementById('aiStatus');
+          if(st2) st2.innerHTML = '<span class="spinner"></span>文書を読み取っています…（再試行 '+n+'/'+max+'）';
+        }, wait);
+      });
     }).then(function(resp){
       var status = document.getElementById('aiStatus'); if(status && status.parentNode) status.parentNode.removeChild(status);
       if(!resp || resp.ok !== true){
         var errDetail = resp && resp.error ? String(resp.error) : '応答なし';
-        area.insertAdjacentHTML('beforeend','<div class="ai-note warn">読み取りに失敗しました。上のボタンをもう一度タップして再試行するか、手入力してください。(詳細: '+escapeHtml(errDetail)+')</div>');
+        var failMsg = errDetail === 'server_busy'
+          ? 'サーバーが混み合っていて読み取れませんでした。1〜2分おいてもう一度タップするか、手入力してください。'
+          : '読み取りに失敗しました。上のボタンをもう一度タップして再試行するか、手入力してください。';
+        area.insertAdjacentHTML('beforeend','<div class="ai-note warn">'+failMsg+'(詳細: '+escapeHtml(errDetail)+')</div>');
         return;
       }
       var dat = resp.data || {};
