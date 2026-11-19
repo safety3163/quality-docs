@@ -1557,7 +1557,7 @@ rec.onend = function(){
   // ---------------- Add-document modal ----------------
   var addFab = document.getElementById('addFab');
   var modalRoot = document.getElementById('modalRoot');
-  var pendingFile = null, pendingThumb = null, pendingThumbs = null, pendingAiBlobs = null, aiAbort = null;
+  var pendingFile = null, pendingThumb = null, pendingThumbs = null, pendingAiBlobs = null, pendingSaveBlobs = null, aiAbort = null;
   var MAX_PDF_PAGES = 4;
   var duplicateAcknowledged = false;
 
@@ -1592,7 +1592,7 @@ rec.onend = function(){
   addFab.addEventListener('click', openModal);
 
   function resetPending(){
-    pendingFile = null; pendingThumb = null; pendingThumbs = null; pendingAiBlobs = null;
+    pendingFile = null; pendingThumb = null; pendingThumbs = null; pendingAiBlobs = null; pendingSaveBlobs = null;
   }
 
   function openModal(){
@@ -1859,6 +1859,20 @@ rec.onend = function(){
       reader.readAsDataURL(blob);
     });
   }
+  var PDF_SAVE_WIDTH = 1800; // px width of each stored PDF page image
+  var PDF_AI_MAX_DIM = 1600; // px, longest side of the copy sent to AI
+  function canvasToJpegBlob(canvas, quality){
+    return new Promise(function(resolve){ canvas.toBlob(function(b){ resolve(b); }, 'image/jpeg', quality); });
+  }
+  function scaledCanvas(canvas, maxDim){
+    var s = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
+    if(s >= 1) return canvas;
+    var c2 = document.createElement('canvas');
+    c2.width = Math.max(1, Math.round(canvas.width * s));
+    c2.height = Math.max(1, Math.round(canvas.height * s));
+    c2.getContext('2d').drawImage(canvas, 0, 0, c2.width, c2.height);
+    return c2;
+  }
   function onFilePicked(e){
     var file = e.target.files && e.target.files[0];
     if(!file) return;
@@ -1874,6 +1888,7 @@ rec.onend = function(){
       pendingThumb = thumbnailDataUrlFromCanvas(canvas, 640, 0.62);
       pendingThumbs = [pendingThumb];
       pendingAiBlobs = [file];
+      pendingSaveBlobs = [file];
     }).then(function(){
       renderPhotoArea();
       renderAiArea();
@@ -1902,18 +1917,31 @@ rec.onend = function(){
       // blobs used for AI extraction and permanent Drive storage are kept
       // separately, at higher quality — see the toBlob call below.)
       var perPageBudget = Math.max(40000, Math.floor(220000 / numPages));
+      var saveBlobs = [];
       var chain = Promise.resolve();
       var _loop = function(pageNum){
         chain = chain.then(function(){ return pdf.getPage(pageNum); }).then(function(page){
-          var viewport = page.getViewport({ scale: 1.5 });
+          // Render the saved page image ~1800px wide for A4 (was scale 1.5 ≈
+          // 890px, which made small print unreadable when viewed later).
+          var baseWidth = page.getViewport({ scale: 1 }).width || 595;
+          var scale = Math.max(1.5, Math.min(3, PDF_SAVE_WIDTH / baseWidth));
+          var viewport = page.getViewport({ scale: scale });
           var canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(viewport.width));
           canvas.height = Math.max(1, Math.round(viewport.height));
           var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           return page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function(){
             thumbs.push(thumbnailDataUrlFromCanvas(canvas, 1000, 0.72, perPageBudget));
-            return new Promise(function(res){
-              canvas.toBlob(function(b){ if(b) blobs.push(b); res(); }, 'image/jpeg', 0.85);
+            // AI gets a lighter copy (max 1600px) so the request stays small
+            // and fast; the full-size page is what gets stored and viewed.
+            return Promise.all([
+              canvasToJpegBlob(canvas, 0.88),
+              canvasToJpegBlob(scaledCanvas(canvas, PDF_AI_MAX_DIM), 0.85)
+            ]).then(function(pair){
+              if(pair[0]) saveBlobs.push(pair[0]);
+              if(pair[1]) blobs.push(pair[1]);
             });
           });
         });
@@ -1924,6 +1952,7 @@ rec.onend = function(){
         pendingThumbs = thumbs;
         pendingThumb = thumbs[0];
         pendingAiBlobs = blobs;
+        pendingSaveBlobs = saveBlobs;
         if(pdf.numPages > MAX_PDF_PAGES){
           showToast('PDFを読み込みました（全'+pdf.numPages+'ページ中、先頭'+MAX_PDF_PAGES+'ページを使用します）');
         }
@@ -2069,8 +2098,9 @@ rec.onend = function(){
       saveBtn.disabled = true; saveBtn.textContent='保存中…';
 
       var localThumbs = (pendingThumbs && pendingThumbs.length) ? pendingThumbs.slice() : (pendingThumb ? [pendingThumb] : []);
-      var imagesPromise = (pendingAiBlobs && pendingAiBlobs.length)
-        ? Promise.all(pendingAiBlobs.map(function(b){
+      var blobsToSave = (pendingSaveBlobs && pendingSaveBlobs.length) ? pendingSaveBlobs : pendingAiBlobs;
+      var imagesPromise = (blobsToSave && blobsToSave.length)
+        ? Promise.all(blobsToSave.map(function(b){
             return blobToBase64(b).then(function(base64){ return { base64: base64, mimeType: b.type || 'image/jpeg' }; });
           }))
         : Promise.resolve([]);
