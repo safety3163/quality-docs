@@ -153,6 +153,9 @@
   .bal-box .bal-hour b{ font-size:15px; }
   .bal-box .bal-sub{ font-size:11.5px; color:var(--muted); }
   .bal-box .bal-warn{ color:#C0392B; font-weight:700; }
+  .bal-box .bal-help{ margin-top:6px; font-size:12px; }
+  .bal-box .bal-help summary{ cursor:pointer; color:#0A5295; font-weight:700; }
+  .bal-box .bal-help ul{ margin:4px 0 0; padding-left:18px; line-height:1.6; }
   .login-view{ max-width:520px; margin:24px auto 0; padding:0 16px; }
   .login-title{ font-weight:900; font-size:17px; color:var(--blue-dark); margin-bottom:12px; }
   .login-row{ display:flex; gap:8px; }
@@ -716,23 +719,25 @@ async function loadData(){
 /* ---------- 有給残（TimePro-VG から写した値＋このアプリの承認分で見込みを出す） ---------- */
 // 承認画面（admin/index.html）にも同じ計算がある。直すときは両方そろえる。
 let balancesCache = [];
-const YUKYU_DAY_MIN = 8 * 60; // 1日＝8時間（TimePro の所定時間数）
+const YUKYU_DAY_MIN = 8 * 60; // ふつうの1日＝8時間。人ごとの1日分は yukyuEstimate で「時間休の上限÷5日」にする
 function parseHM(s){ const m = String(s||'').match(/^(\d+):(\d{2})/); return m ? Number(m[1])*60 + Number(m[2]) : 0; }
 function fmtHM(min){ return Math.floor(min/60) + ':' + String(min%60).padStart(2,'0'); }
 function ymd(v){ const m = String(v||'').match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/); return m ? new Date(+m[1], +m[2]-1, +m[3]) : null; }
 function weekdaysBetween(a, b){ let n = 0; for (const d = new Date(a); d <= b; d.setDate(d.getDate()+1)){ const w = d.getDay(); if (w !== 0 && w !== 6) n++; } return n; }
-function fmtYukyu(min){
+function fmtYukyu(min, dayMin){
+  dayMin = dayMin || YUKYU_DAY_MIN;
   const neg = min < 0; min = Math.abs(min);
-  const half = YUKYU_DAY_MIN / 2;
+  const half = dayMin / 2;
   let s;
-  if (min % half === 0) s = String(min / YUKYU_DAY_MIN) + '日';
-  else { const d = Math.floor(min / YUKYU_DAY_MIN); s = (d ? d + '日＋' : '') + fmtHM(min % YUKYU_DAY_MIN); }
+  if (min % half === 0) s = String(min / dayMin) + '日';
+  else { const d = Math.floor(min / dayMin); s = (d ? d + '日＋' : '') + fmtHM(min % dayMin); }
   return (neg ? '−' : '') + s;
 }
 // 残りは TimePro と同じく「日数」と「時間」を分けて出す（14.5日＋7:00 を 15日＋3:00 にまとめない）。
 // 時間が足りなくなったときだけ1日（8時間）を崩す。
-function fmtDH(days, min){
-  while (min < 0 && days >= 1){ days -= 1; min += YUKYU_DAY_MIN; }
+function fmtDH(days, min, dayMin){
+  dayMin = dayMin || YUKYU_DAY_MIN;
+  while (min < 0 && days >= 1){ days -= 1; min += dayMin; }
   const d = Math.round(days * 100) / 100;
   if (!min) return d + '日';
   return (d ? d + '日＋' : '') + (min < 0 ? '−' : '') + fmtHM(Math.abs(min));
@@ -742,7 +747,8 @@ function findBalance(name){
 }
 // 有給休暇（と、承認者が承認画面から直接登録した「休み」）の量を分で返す。数えないものは null
 // 全日は土日を除いて数える（祝日は数えてしまう）。半休は0.5日、時間休は時間。
-function yukyuUsage(r){
+function yukyuUsage(r, dayMin){
+  dayMin = dayMin || YUKYU_DAY_MIN;
   const cat = String(r['区分']||'');
   if (!/有給休暇/.test(cat) && cat !== '休み') return null;
   const detail = r['区分詳細'] || '';
@@ -752,9 +758,9 @@ function yukyuUsage(r){
   }
   const a = ymd(r['期間開始日']); const b = ymd(r['期間終了日']) || a;
   if (!a) return null;
-  if (detail === '午前半休' || detail === '午後半休') return { min: YUKYU_DAY_MIN/2, hourMin: 0 };
+  if (detail === '午前半休' || detail === '午後半休') return { min: dayMin/2, hourMin: 0 };
   const n = weekdaysBetween(a, b);
-  return n ? { min: n * YUKYU_DAY_MIN, hourMin: 0 } : null;
+  return n ? { min: n * dayMin, hourMin: 0 } : null;
 }
 // 見込み＝TimePro の値 −（基準日より後に承認した分）。
 // TimePro は承認された届出を（先の日付でも）すぐ取得に入れるので、休む日ではなく承認した日で分ける。
@@ -763,7 +769,9 @@ function yukyuEstimate(name){
   const b = findBalance(name);
   if (!b) return null;
   const base = ymd(b['基準日']);
-  const total = Math.round(Number(b['残日数']) * YUKYU_DAY_MIN) + parseHM(b['残時間']);
+  // 1日分の時間＝時間休の上限÷5日（時間休は5日分まで。上限40時間なら8時間、35時間の時短勤務なら7時間）
+  const dayMin = parseHM(b['時間休上限']) ? Math.round(parseHM(b['時間休上限']) / 5) : YUKYU_DAY_MIN;
+  const total = Math.round(Number(b['残日数']) * dayMin) + parseHM(b['残時間']);
   const hourLeft = String(b['時間休残']||'').trim() ? parseHM(b['時間休残']) : null;
   let used = 0, usedHour = 0, pend = 0;
   if (base){
@@ -774,15 +782,15 @@ function yukyuEstimate(name){
         const approved = ymd(r['承認日時']);
         if (!approved || approved <= base) return;
       }
-      const u = yukyuUsage(r);
+      const u = yukyuUsage(r, dayMin);
       if (!u) return;
       if (st === '承認済み'){ used += u.min; usedHour += u.hourMin; } else { pend += u.min; }
     });
   }
   const totalD = Number(b['残日数']) || 0, totalH = parseHM(b['残時間']);
-  const usedD = (used - usedHour) / YUKYU_DAY_MIN;
-  return { b, total, est: total - used, used, pend,
-    totalText: fmtDH(totalD, totalH), estText: fmtDH(totalD - usedD, totalH - usedHour),
+  const usedD = (used - usedHour) / dayMin;
+  return { b, dayMin, total, est: total - used, used, pend,
+    totalText: fmtDH(totalD, totalH, dayMin), estText: fmtDH(totalD - usedD, totalH - usedHour, dayMin),
     hourLeft, hourEst: hourLeft == null ? null : hourLeft - usedHour, hourMax: String(b['時間休上限']||'').trim() };
 }
 /* ---------- 有給残のお知らせ（毎月11日の取り込み・付与日） ---------- */
@@ -807,14 +815,23 @@ function renderMyBalance(){
       + (e.hourMax ? '（上限 ' + esc(e.hourMax) + '）' : '') + '</div>';
   }
   let sub = '勤怠システム（TimePro-VG）' + baseLabel + '：' + esc(e.totalText);
-  if (e.used) sub += '　承認済み：−' + esc(fmtYukyu(e.used));
-  if (e.pend) sub += '　申請中：' + esc(fmtYukyu(e.pend));
+  if (e.used) sub += '　承認済み：−' + esc(fmtYukyu(e.used, e.dayMin));
+  if (e.pend) sub += '　申請中：' + esc(fmtYukyu(e.pend, e.dayMin));
   html += '<div class="bal-sub">' + sub + '</div>';
   const g = ymd(e.b['次回付与日']);
   if (g){
     html += grantPassed(e.b, todayDate())
       ? '<div class="bal-sub bal-warn">付与日（' + md(g) + '）を過ぎました。付与後の残りは、承認者が勤怠システムから取り込むと出ます。</div>'
       : '<div class="bal-sub">次の付与日：' + esc(e.b['次回付与日']) + '</div>';
+  }
+  if (e.hourEst != null){
+    const cap = String(e.hourMax || '40:00').replace(/^(\d+):00$/, '$1時間');
+    html += '<details class="bal-help"><summary>時間休のしくみ</summary><ul>'
+      + '<li>時間休は、有給休暇を1時間単位で取る方法です。</li>'
+      + '<li>付与された有給の日数のうち、時間休として使えるのは最大 ' + esc(cap) + ' までです（上限）。</li>'
+      + '<li>時間休で使った時間は、有給の残りからも減ります。</li>'
+      + '<li>「時間休の残り」は、あと何時間を時間休で取れるかです。使い切ったら、残りの有給は1日か半日で取ります。</li>'
+      + '</ul></details>';
   }
   box.innerHTML = html;
   box.style.display = 'block';
