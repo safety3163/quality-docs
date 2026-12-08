@@ -267,6 +267,10 @@
   .bal-val small{ font-size:12px; font-weight:700; margin-left:2px; }
   .bal-val.none{ color:var(--muted); font-size:13px; font-weight:400; }
   .bal-date{ font-size:11.5px; color:var(--muted); text-align:right; }
+  .bal-warn{ color:#C0392B; font-weight:700; }
+  .bal-alert{ background:#FFF4E0; border:1px solid #F0C27A; border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.6; margin-bottom:12px; cursor:pointer; }
+  .bal-alert b{ color:#A15C00; }
+  .bal-alert div + div{ margin-top:6px; }
   .badge{
     font-size:11.5px;
     font-weight:700;
@@ -419,6 +423,8 @@
 </div>
 
 <main>
+
+  <div id="bal-alert" class="bal-alert" style="display:none;" title="有給残を開く"></div>
 
   <!-- ===== 承認・履歴 タブ ===== -->
   <section id="view-list" class="view active">
@@ -587,6 +593,7 @@ async function loadData(){
     fillNameSelects();
     buildManagerGrid();
     renderBalances();
+    renderBalanceAlert();
     renderList();
     renderCalendar();
     renderManagerHolidays();
@@ -731,6 +738,48 @@ function fmtBalDate(b){
   const m = String(b['基準日']||'').match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
   return m ? (Number(m[2]) + '/' + Number(m[3])) : String(b['基準日']||'');
 }
+/* ---------- 有給残のお知らせ（毎月11日の取り込み・付与日） ---------- */
+// 勤怠システムは毎月10日締めなので、11日以降に取り込み直す。付与日を過ぎても取り込んでいなければ、付与前の値のまま。
+// 承認画面（admin/index.html）と申請画面（index.html）に同じものがある。直すときはそろえる。
+function todayDate(){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function md(d){ return (d.getMonth()+1) + '/' + d.getDate(); }
+// 次回付与日を過ぎたのに、付与日より前に取り込んだ値のままなら true
+function grantPassed(b, today){
+  const g = ymd(b['次回付与日']); const base = ymd(b['基準日']);
+  return !!(g && base && g <= today && base < g);
+}
+// 毎月11日（10日締めの翌日）のうち、今日までで一番新しい日
+function lastImportDue(today){
+  const d = new Date(today.getFullYear(), today.getMonth(), 11);
+  if (today < d) d.setMonth(d.getMonth() - 1);
+  return d;
+}
+function balanceAlerts(){
+  const today = todayDate();
+  const filled = balancesCache.filter(b=>b['残日数']!=='' && b['残日数']!=null);
+  if (!filled.length) return [];
+  const msgs = [];
+  const due = lastImportDue(today);
+  const stale = filled.filter(b=>{ const base = ymd(b['基準日']); return !base || base < due; });
+  if (stale.length){
+    const last = stale.map(b=>ymd(b['基準日'])).filter(Boolean).sort((a,b)=>b-a)[0];
+    msgs.push('<b>有給残の取り込みの時期です。</b>' + md(due) + '（10日締めの翌日）以降の取り込みがまだです'
+      + (last ? '（前回 ' + md(last) + '）' : '') + '。勤怠システムの「年休データ管理(複数個人)」を開いて、Claude に「取り込んで」と伝えてください。');
+  }
+  const granted = filled.filter(b=>grantPassed(b, today));
+  if (granted.length){
+    msgs.push('<b>付与日を過ぎた人がいます。</b>' + granted.map(b=>esc(b['氏名']) + '（' + md(ymd(b['次回付与日'])) + '）').join('、')
+      + '。表示は付与前の値なので、取り込み直してください。');
+  }
+  return msgs;
+}
+function renderBalanceAlert(){
+  const box = document.getElementById('bal-alert');
+  const msgs = balanceAlerts();
+  box.innerHTML = msgs.map(m=>'<div>' + m + '</div>').join('');
+  box.style.display = msgs.length ? '' : 'none';
+}
+document.getElementById('bal-alert').addEventListener('click', ()=>document.querySelector('.tab-btn[data-tab="balance"]').click());
 function balanceLine(name){
   const e = yukyuEstimate(name);
   if (!e) return '';
@@ -758,6 +807,10 @@ function renderBalances(){
     if (e.used) src += '　承認済み −' + esc(fmtYukyu(e.used));
     lines.push(src);
     if (e.pend) lines.push('申請中 ' + esc(fmtYukyu(e.pend)));
+    const g = ymd(b['次回付与日']);
+    if (g) lines.push(grantPassed(b, todayDate())
+      ? '<span class="bal-warn">付与日 ' + md(g) + ' を過ぎました（取り込み直し待ち）</span>'
+      : '次回付与 ' + esc(b['次回付与日']));
     return '<div class="bal-row"><div class="bal-name">' + esc(b['氏名']) + code + '</div><div>' + val
       + lines.map(l=>'<div class="bal-date">' + l + '</div>').join('') + '</div></div>';
   }).join('');
