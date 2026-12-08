@@ -255,6 +255,22 @@
   }
   .req-name{ font-weight:700; font-size:15px; }
   .req-cat{ font-size:12.5px; color:var(--blue-dark); font-weight:700; margin-top:2px; }
+  .req-bal{ font-size:12px; color:var(--muted); margin-top:2px; }
+  .req-bal b{ color:var(--ok); }
+  /* 有給残 */
+  .bal-note{ font-size:12px; color:var(--muted); line-height:1.6; }
+  .bal-row{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; padding:11px 2px; border-bottom:1px solid var(--line); }
+  .bal-row:last-child{ border-bottom:none; }
+  .bal-name{ font-weight:700; font-size:15px; }
+  .bal-code{ font-size:11.5px; color:var(--muted); margin-left:6px; font-weight:400; }
+  .bal-val{ font-weight:900; font-size:18px; color:var(--ok); white-space:nowrap; }
+  .bal-val small{ font-size:12px; font-weight:700; margin-left:2px; }
+  .bal-val.none{ color:var(--muted); font-size:13px; font-weight:400; }
+  .bal-date{ font-size:11.5px; color:var(--muted); text-align:right; }
+  .bal-warn{ color:#C0392B; font-weight:700; }
+  .bal-alert{ background:#FFF4E0; border:1px solid #F0C27A; border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.6; margin-bottom:12px; cursor:pointer; }
+  .bal-alert b{ color:#A15C00; }
+  .bal-alert div + div{ margin-top:6px; }
   .badge{
     font-size:11.5px;
     font-weight:700;
@@ -394,9 +410,12 @@
 <div class="tabs">
   <button class="tab-btn active" data-tab="list">承認・履歴</button>
   <button class="tab-btn" data-tab="calendar">カレンダー</button>
+  <button class="tab-btn" data-tab="balance">有給残</button>
 </div>
 
 <main>
+
+  <div id="bal-alert" class="bal-alert" style="display:none;" title="有給残を開く"></div>
 
   <!-- ===== 承認・履歴 タブ ===== -->
   <section id="view-list" class="view active">
@@ -503,6 +522,17 @@
     </div>
   </section>
 
+  <!-- ===== 有給残 タブ ===== -->
+  <section id="view-balance" class="view">
+    <div class="card">
+      <div style="font-weight:700; color:var(--blue-dark); margin-bottom:4px;">有給休暇の残り</div>
+      <div class="bal-note">勤怠システム（TimePro-VG）の「年休データ管理」の残合計を写した値から、基準日より後にこのアプリで承認した有給休暇（承認画面から直接登録した休みを含む）を引いた見込みです。基準日までに承認した分は勤怠システムに入っているとみなします。全日は土日を除いて数えます（祝日は引きすぎることがあります）。時間休は「取得可能」の時間数です。</div>
+    </div>
+    <div class="card" id="bal-list">
+      <div class="loading">読み込み中...</div>
+    </div>
+  </section>
+
 </main>
 
 <div id="confirm-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:100; align-items:center; justify-content:center; padding:20px;">
@@ -523,6 +553,7 @@ const GAS_URL = "https://script.google.com/macros/s/AKfycbxeKNRgxoeSAtl_CCSZLjl_
 let staffList = [];
 let requestsCache = [];
 let managersList = [];
+let balancesCache = [];
 let selectedManagerName = '';
 const SUBTYPES = ['全日','午前半休','午後半休','時間休'];
 let mgrSubtype = '全日';
@@ -549,8 +580,11 @@ async function loadData(){
     staffList = data.staff || [];
     requestsCache = data.requests || [];
     managersList = data.managers || [];
+    balancesCache = data.balances || [];
     fillNameSelects();
     buildManagerGrid();
+    renderBalances();
+    renderBalanceAlert();
     renderList();
     renderCalendar();
     renderManagerHolidays();
@@ -601,6 +635,7 @@ function renderList(){
         <div>
           <div class="req-name">${esc(r['氏名'])}</div>
           <div class="req-cat">${esc(catLabel)}</div>
+          ${balanceLine(r['氏名'])}
         </div>
         <span class="badge ${status}">${status}</span>
       </div>
@@ -616,6 +651,159 @@ function renderList(){
         <button class="btn-delete" onclick="doDelete('${r['ID']}')">削除</button>
       </div>
     </div>`;
+  }).join('');
+}
+
+/* ---------- 有給残（TimePro-VG から写した値＋このアプリの承認分で見込みを出す） ---------- */
+// 申請画面（../index.html）にも同じ計算がある。直すときは両方そろえる。
+const YUKYU_DAY_MIN = 8 * 60; // 1日＝8時間（TimePro の所定時間数）
+function parseHM(s){ const m = String(s||'').match(/^(\d+):(\d{2})/); return m ? Number(m[1])*60 + Number(m[2]) : 0; }
+function fmtHM(min){ return Math.floor(min/60) + ':' + String(min%60).padStart(2,'0'); }
+function ymd(v){ const m = String(v||'').match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/); return m ? new Date(+m[1], +m[2]-1, +m[3]) : null; }
+function weekdaysBetween(a, b){ let n = 0; for (const d = new Date(a); d <= b; d.setDate(d.getDate()+1)){ const w = d.getDay(); if (w !== 0 && w !== 6) n++; } return n; }
+function fmtYukyu(min){
+  const neg = min < 0; min = Math.abs(min);
+  const half = YUKYU_DAY_MIN / 2;
+  let s;
+  if (min % half === 0) s = String(min / YUKYU_DAY_MIN) + '日';
+  else { const d = Math.floor(min / YUKYU_DAY_MIN); s = (d ? d + '日＋' : '') + fmtHM(min % YUKYU_DAY_MIN); }
+  return (neg ? '−' : '') + s;
+}
+// 残りは TimePro と同じく「日数」と「時間」を分けて出す（14.5日＋7:00 を 15日＋3:00 にまとめない）。
+// 時間が足りなくなったときだけ1日（8時間）を崩す。
+function fmtDH(days, min){
+  while (min < 0 && days >= 1){ days -= 1; min += YUKYU_DAY_MIN; }
+  const d = Math.round(days * 100) / 100;
+  if (!min) return d + '日';
+  return (d ? d + '日＋' : '') + (min < 0 ? '−' : '') + fmtHM(Math.abs(min));
+}
+function findBalance(name){
+  return balancesCache.find(b=>b['氏名']===name && b['残日数']!=='' && b['残日数']!=null) || null;
+}
+// 有給休暇（と、承認者が承認画面から直接登録した「休み」）の量を分で返す。数えないものは null
+// 全日は土日を除いて数える（祝日は数えてしまう）。半休は0.5日、時間休は時間。
+function yukyuUsage(r){
+  const cat = String(r['区分']||'');
+  if (!/有給休暇/.test(cat) && cat !== '休み') return null;
+  const detail = r['区分詳細'] || '';
+  if (detail === '時間休'){
+    const m = parseHM(r['時間']);
+    return m ? { min: m, hourMin: m } : null;
+  }
+  const a = ymd(r['期間開始日']); const b = ymd(r['期間終了日']) || a;
+  if (!a) return null;
+  if (detail === '午前半休' || detail === '午後半休') return { min: YUKYU_DAY_MIN/2, hourMin: 0 };
+  const n = weekdaysBetween(a, b);
+  return n ? { min: n * YUKYU_DAY_MIN, hourMin: 0 } : null;
+}
+// 見込み＝TimePro の値 −（基準日より後に承認した分）。
+// TimePro は承認された届出を（先の日付でも）すぐ取得に入れるので、休む日ではなく承認した日で分ける。
+// 基準日までに承認した分は TimePro に入っているとみなす。未承認は「申請中」として別に数える。
+function yukyuEstimate(name){
+  const b = findBalance(name);
+  if (!b) return null;
+  const base = ymd(b['基準日']);
+  const total = Math.round(Number(b['残日数']) * YUKYU_DAY_MIN) + parseHM(b['残時間']);
+  const hourLeft = String(b['時間休残']||'').trim() ? parseHM(b['時間休残']) : null;
+  let used = 0, usedHour = 0, pend = 0;
+  if (base){
+    requestsCache.filter(r=>r['氏名']===name).forEach(r=>{
+      const st = r['承認状況'] || '未承認';
+      if (st === '却下') return;
+      if (st === '承認済み'){
+        const approved = ymd(r['承認日時']);
+        if (!approved || approved <= base) return;
+      }
+      const u = yukyuUsage(r);
+      if (!u) return;
+      if (st === '承認済み'){ used += u.min; usedHour += u.hourMin; } else { pend += u.min; }
+    });
+  }
+  const totalD = Number(b['残日数']) || 0, totalH = parseHM(b['残時間']);
+  const usedD = (used - usedHour) / YUKYU_DAY_MIN;
+  return { b, total, est: total - used, used, pend,
+    totalText: fmtDH(totalD, totalH), estText: fmtDH(totalD - usedD, totalH - usedHour),
+    hourLeft, hourEst: hourLeft == null ? null : hourLeft - usedHour, hourMax: String(b['時間休上限']||'').trim() };
+}
+function fmtBalDate(b){
+  const m = String(b['基準日']||'').match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  return m ? (Number(m[2]) + '/' + Number(m[3])) : String(b['基準日']||'');
+}
+/* ---------- 有給残のお知らせ（毎月11日の取り込み・付与日） ---------- */
+// 勤怠システムは毎月10日締めなので、11日以降に取り込み直す。付与日を過ぎても取り込んでいなければ、付与前の値のまま。
+// 承認画面（admin/index.html）と申請画面（index.html）に同じものがある。直すときはそろえる。
+function todayDate(){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function md(d){ return (d.getMonth()+1) + '/' + d.getDate(); }
+// 次回付与日を過ぎたのに、付与日より前に取り込んだ値のままなら true
+function grantPassed(b, today){
+  const g = ymd(b['次回付与日']); const base = ymd(b['基準日']);
+  return !!(g && base && g <= today && base < g);
+}
+// 毎月11日（10日締めの翌日）のうち、今日までで一番新しい日
+function lastImportDue(today){
+  const d = new Date(today.getFullYear(), today.getMonth(), 11);
+  if (today < d) d.setMonth(d.getMonth() - 1);
+  return d;
+}
+function balanceAlerts(){
+  const today = todayDate();
+  const filled = balancesCache.filter(b=>b['残日数']!=='' && b['残日数']!=null);
+  if (!filled.length) return [];
+  const msgs = [];
+  const due = lastImportDue(today);
+  const stale = filled.filter(b=>{ const base = ymd(b['基準日']); return !base || base < due; });
+  if (stale.length){
+    const last = stale.map(b=>ymd(b['基準日'])).filter(Boolean).sort((a,b)=>b-a)[0];
+    msgs.push('<b>有給残の取り込みの時期です。</b>' + md(due) + '（10日締めの翌日）以降の取り込みがまだです'
+      + (last ? '（前回 ' + md(last) + '）' : '') + '。勤怠システムの「年休データ管理(複数個人)」を開いて、Claude に「取り込んで」と伝えてください。');
+  }
+  const granted = filled.filter(b=>grantPassed(b, today));
+  if (granted.length){
+    msgs.push('<b>付与日を過ぎた人がいます。</b>' + granted.map(b=>esc(b['氏名']) + '（' + md(ymd(b['次回付与日'])) + '）').join('、')
+      + '。表示は付与前の値なので、取り込み直してください。');
+  }
+  return msgs;
+}
+function renderBalanceAlert(){
+  const box = document.getElementById('bal-alert');
+  const msgs = balanceAlerts();
+  box.innerHTML = msgs.map(m=>'<div>' + m + '</div>').join('');
+  box.style.display = msgs.length ? '' : 'none';
+}
+document.getElementById('bal-alert').addEventListener('click', ()=>document.querySelector('.tab-btn[data-tab="balance"]').click());
+function balanceLine(name){
+  const e = yukyuEstimate(name);
+  if (!e) return '';
+  let s = '有給残' + (e.used ? '（見込み）' : '') + ' <b>' + esc(e.estText) + '</b>';
+  if (e.hourEst != null) s += '・時間休 <b>' + esc(fmtHM(Math.max(0, e.hourEst))) + '</b>';
+  if (e.pend) s += '・申請中 ' + esc(fmtYukyu(e.pend));
+  return '<div class="req-bal">' + s + '</div>';
+}
+function renderBalances(){
+  const box = document.getElementById('bal-list');
+  if (!balancesCache.length){
+    box.innerHTML = '<div class="empty">まだ有給残が入っていません。</div>';
+    return;
+  }
+  box.innerHTML = balancesCache.map(b=>{
+    const e = yukyuEstimate(b['氏名']);
+    const code = b['個人コード'] ? '<span class="bal-code">' + esc(b['個人コード']) + '</span>' : '';
+    if (!e){
+      return '<div class="bal-row"><div class="bal-name">' + esc(b['氏名']) + code + '</div><div><div class="bal-val none">未入力</div></div></div>';
+    }
+    const val = '<div class="bal-val">' + esc(e.estText).replace(/日/, '<small>日</small>') + '</div>';
+    const lines = [];
+    if (e.hourEst != null) lines.push('時間休 ' + esc(fmtHM(Math.max(0, e.hourEst))) + (e.hourMax ? '／' + esc(e.hourMax) : ''));
+    let src = 'TimePro ' + esc(e.totalText) + (b['基準日'] ? '（' + esc(fmtBalDate(b)) + '）' : '');
+    if (e.used) src += '　承認済み −' + esc(fmtYukyu(e.used));
+    lines.push(src);
+    if (e.pend) lines.push('申請中 ' + esc(fmtYukyu(e.pend)));
+    const g = ymd(b['次回付与日']);
+    if (g) lines.push(grantPassed(b, todayDate())
+      ? '<span class="bal-warn">付与日 ' + md(g) + ' を過ぎました（取り込み直し待ち）</span>'
+      : '次回付与 ' + esc(b['次回付与日']));
+    return '<div class="bal-row"><div class="bal-name">' + esc(b['氏名']) + code + '</div><div>' + val
+      + lines.map(l=>'<div class="bal-date">' + l + '</div>').join('') + '</div></div>';
   }).join('');
 }
 

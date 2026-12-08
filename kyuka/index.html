@@ -148,6 +148,21 @@
     gap:10px;
     align-items:end;
   }
+  .bal-box{ margin-top:8px; padding:10px 12px; border-radius:9px; background:var(--ok-bg, #E6F5EC); font-size:13px; line-height:1.6; }
+  .bal-box b{ font-size:18px; font-weight:900; color:var(--ok, #1E8E5A); margin:0 2px; }
+  .bal-box .bal-hour b{ font-size:15px; }
+  .bal-box .bal-sub{ font-size:11.5px; color:var(--muted); }
+  .bal-box .bal-warn{ color:#C0392B; font-weight:700; }
+  .login-view{ max-width:520px; margin:24px auto 0; padding:0 16px; }
+  .login-title{ font-weight:900; font-size:17px; color:var(--blue-dark); margin-bottom:12px; }
+  .login-row{ display:flex; gap:8px; }
+  .login-row input{ flex:1; min-width:0; }
+  .login-btn{ padding:0 18px; border:none; border-radius:9px; background:var(--blue); color:#fff; font-weight:700; font-size:14px; font-family:inherit; cursor:pointer; }
+  .login-err{ color:var(--bad, #C0392B); font-size:12.5px; font-weight:700; margin-top:4px; }
+  .login-err:empty{ display:none; }
+  .login-hint{ font-size:11.5px; color:var(--muted); margin:4px 0 8px; }
+  .login-who{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border:1px solid var(--line); border-radius:9px; font-weight:700; font-size:15px; }
+  .login-switch{ border:1px solid var(--line); background:#fff; border-radius:7px; padding:5px 10px; font-size:12px; font-family:inherit; color:var(--muted); cursor:pointer; }
   .calc-note{
     font-size:12.5px;
     color:var(--blue-dark);
@@ -303,6 +318,21 @@
   <p>日本セイフティー株式会社　東北機材センター</p>
 </header>
 
+<!-- ===== 最初の画面：社員番号でログイン ===== -->
+<div id="login-view" class="login-view">
+  <div class="card">
+    <div class="login-title">社員番号でログイン</div>
+    <div class="login-row">
+      <input type="text" id="f-code" inputmode="numeric" autocomplete="off" placeholder="社員番号" aria-label="社員番号">
+      <button type="button" id="btn-code" class="login-btn">ログイン</button>
+    </div>
+    <div class="login-err" id="code-err"></div>
+    <div class="login-hint" id="login-status">読み込み中…</div>
+    <div class="login-hint">この端末では、次から自動でログインします。</div>
+  </div>
+</div>
+
+<div id="app-body" style="display:none;">
 <div class="tabs">
   <button class="tab-btn active" data-tab="apply">申請</button>
   <button class="tab-btn" data-tab="calendar">カレンダー</button>
@@ -315,9 +345,14 @@
     <div class="card">
       <div class="field">
         <label>氏名</label>
-        <select id="f-name">
+        <div id="login-who" class="login-who">
+          <span id="login-name"></span>
+          <button type="button" id="btn-switch" class="login-switch">切り替え</button>
+        </div>
+        <select id="f-name" style="display:none;" aria-hidden="true">
           <option value="">選択してください</option>
         </select>
+        <div class="bal-box" id="my-balance" style="display:none;"></div>
       </div>
 
       <div class="field">
@@ -416,6 +451,7 @@
   </section>
 
 </main>
+</div><!-- /app-body -->
 
 <script>
 // ▼▼▼ デプロイ後、Apps ScriptのウェブアプリURLに置き換えてください ▼▼▼
@@ -463,7 +499,7 @@ SUBTYPES.forEach(sub=>{
   subtypeGrid.appendChild(div);
 });
 
-document.getElementById('f-name').addEventListener('change', renderMyRequests);
+document.getElementById('f-name').addEventListener('change', ()=>{ renderMyRequests(); renderMyBalance(); });
 
 function selectCategory(cat){
   selectedCategory = cat;
@@ -582,7 +618,7 @@ document.getElementById('btn-submit').addEventListener('click', async ()=>{
 });
 
 function resetForm(){
-  document.getElementById('f-name').value = '';
+  document.getElementById('f-name').value = loginName || '';
   selectedCategory = '';
   paidLeaveSubtype = '全日';
   document.querySelectorAll('.cat-opt').forEach(el=>el.classList.remove('selected'));
@@ -658,17 +694,180 @@ async function loadData(){
   try{
     const res = await fetch(GAS_URL + '?action=list');
     const data = await res.json();
-    if (!data.ok) return;
+    const status = document.getElementById('login-status');
+    if (!data.ok){ status.textContent = '読み込めませんでした。時間をおいて開き直してください。'; return; }
 
     staffList = data.staff || [];
     requestsCache = data.requests || [];
+    balancesCache = data.balances || [];
+    status.textContent = '';
+    status.style.display = 'none';
     fillNameSelects();
+    if (!loginName && loadSavedCode()) applyCode(loadSavedCode(), false);
     renderCalendar();
     renderMyRequests();
+    renderMyBalance();
   } catch(err){
-    // 通信エラーは氏名リスト・カレンダーの更新のみに影響
+    // 通信エラー：ログイン前ならログイン画面に知らせる（ログイン後はカレンダー等の更新だけに影響）
+    if (!loginName) document.getElementById('login-status').textContent = '読み込めませんでした。通信を確かめて、開き直してください。';
   }
 }
+
+/* ---------- 有給残（TimePro-VG から写した値＋このアプリの承認分で見込みを出す） ---------- */
+// 承認画面（admin/index.html）にも同じ計算がある。直すときは両方そろえる。
+let balancesCache = [];
+const YUKYU_DAY_MIN = 8 * 60; // 1日＝8時間（TimePro の所定時間数）
+function parseHM(s){ const m = String(s||'').match(/^(\d+):(\d{2})/); return m ? Number(m[1])*60 + Number(m[2]) : 0; }
+function fmtHM(min){ return Math.floor(min/60) + ':' + String(min%60).padStart(2,'0'); }
+function ymd(v){ const m = String(v||'').match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/); return m ? new Date(+m[1], +m[2]-1, +m[3]) : null; }
+function weekdaysBetween(a, b){ let n = 0; for (const d = new Date(a); d <= b; d.setDate(d.getDate()+1)){ const w = d.getDay(); if (w !== 0 && w !== 6) n++; } return n; }
+function fmtYukyu(min){
+  const neg = min < 0; min = Math.abs(min);
+  const half = YUKYU_DAY_MIN / 2;
+  let s;
+  if (min % half === 0) s = String(min / YUKYU_DAY_MIN) + '日';
+  else { const d = Math.floor(min / YUKYU_DAY_MIN); s = (d ? d + '日＋' : '') + fmtHM(min % YUKYU_DAY_MIN); }
+  return (neg ? '−' : '') + s;
+}
+// 残りは TimePro と同じく「日数」と「時間」を分けて出す（14.5日＋7:00 を 15日＋3:00 にまとめない）。
+// 時間が足りなくなったときだけ1日（8時間）を崩す。
+function fmtDH(days, min){
+  while (min < 0 && days >= 1){ days -= 1; min += YUKYU_DAY_MIN; }
+  const d = Math.round(days * 100) / 100;
+  if (!min) return d + '日';
+  return (d ? d + '日＋' : '') + (min < 0 ? '−' : '') + fmtHM(Math.abs(min));
+}
+function findBalance(name){
+  return balancesCache.find(b=>b['氏名']===name && b['残日数']!=='' && b['残日数']!=null) || null;
+}
+// 有給休暇（と、承認者が承認画面から直接登録した「休み」）の量を分で返す。数えないものは null
+// 全日は土日を除いて数える（祝日は数えてしまう）。半休は0.5日、時間休は時間。
+function yukyuUsage(r){
+  const cat = String(r['区分']||'');
+  if (!/有給休暇/.test(cat) && cat !== '休み') return null;
+  const detail = r['区分詳細'] || '';
+  if (detail === '時間休'){
+    const m = parseHM(r['時間']);
+    return m ? { min: m, hourMin: m } : null;
+  }
+  const a = ymd(r['期間開始日']); const b = ymd(r['期間終了日']) || a;
+  if (!a) return null;
+  if (detail === '午前半休' || detail === '午後半休') return { min: YUKYU_DAY_MIN/2, hourMin: 0 };
+  const n = weekdaysBetween(a, b);
+  return n ? { min: n * YUKYU_DAY_MIN, hourMin: 0 } : null;
+}
+// 見込み＝TimePro の値 −（基準日より後に承認した分）。
+// TimePro は承認された届出を（先の日付でも）すぐ取得に入れるので、休む日ではなく承認した日で分ける。
+// 基準日までに承認した分は TimePro に入っているとみなす。未承認は「申請中」として別に数える。
+function yukyuEstimate(name){
+  const b = findBalance(name);
+  if (!b) return null;
+  const base = ymd(b['基準日']);
+  const total = Math.round(Number(b['残日数']) * YUKYU_DAY_MIN) + parseHM(b['残時間']);
+  const hourLeft = String(b['時間休残']||'').trim() ? parseHM(b['時間休残']) : null;
+  let used = 0, usedHour = 0, pend = 0;
+  if (base){
+    requestsCache.filter(r=>r['氏名']===name).forEach(r=>{
+      const st = r['承認状況'] || '未承認';
+      if (st === '却下') return;
+      if (st === '承認済み'){
+        const approved = ymd(r['承認日時']);
+        if (!approved || approved <= base) return;
+      }
+      const u = yukyuUsage(r);
+      if (!u) return;
+      if (st === '承認済み'){ used += u.min; usedHour += u.hourMin; } else { pend += u.min; }
+    });
+  }
+  const totalD = Number(b['残日数']) || 0, totalH = parseHM(b['残時間']);
+  const usedD = (used - usedHour) / YUKYU_DAY_MIN;
+  return { b, total, est: total - used, used, pend,
+    totalText: fmtDH(totalD, totalH), estText: fmtDH(totalD - usedD, totalH - usedHour),
+    hourLeft, hourEst: hourLeft == null ? null : hourLeft - usedHour, hourMax: String(b['時間休上限']||'').trim() };
+}
+/* ---------- 有給残のお知らせ（毎月11日の取り込み・付与日） ---------- */
+// 勤怠システムは毎月10日締めなので、11日以降に取り込み直す。付与日を過ぎても取り込んでいなければ、付与前の値のまま。
+// 承認画面（admin/index.html）と申請画面（index.html）に同じものがある。直すときはそろえる。
+function todayDate(){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function md(d){ return (d.getMonth()+1) + '/' + d.getDate(); }
+// 次回付与日を過ぎたのに、付与日より前に取り込んだ値のままなら true
+function grantPassed(b, today){
+  const g = ymd(b['次回付与日']); const base = ymd(b['基準日']);
+  return !!(g && base && g <= today && base < g);
+}
+function renderMyBalance(){
+  const box = document.getElementById('my-balance');
+  const name = document.getElementById('f-name').value;
+  const e = name ? yukyuEstimate(name) : null;
+  if (!e){ box.style.display = 'none'; return; }
+  const baseLabel = e.b['基準日'] ? esc(e.b['基準日']) + ' 時点' : '';
+  let html = '有給の残り' + (e.used ? '（見込み）' : '') + '<b>' + esc(e.estText) + '</b>';
+  if (e.hourEst != null){
+    html += '<div class="bal-hour">時間休の残り<b>' + esc(fmtHM(Math.max(0, e.hourEst))) + '</b>'
+      + (e.hourMax ? '（上限 ' + esc(e.hourMax) + '）' : '') + '</div>';
+  }
+  let sub = '勤怠システム（TimePro-VG）' + baseLabel + '：' + esc(e.totalText);
+  if (e.used) sub += '　承認済み：−' + esc(fmtYukyu(e.used));
+  if (e.pend) sub += '　申請中：' + esc(fmtYukyu(e.pend));
+  html += '<div class="bal-sub">' + sub + '</div>';
+  const g = ymd(e.b['次回付与日']);
+  if (g){
+    html += grantPassed(e.b, todayDate())
+      ? '<div class="bal-sub bal-warn">付与日（' + md(g) + '）を過ぎました。付与後の残りは、承認者が勤怠システムから取り込むと出ます。</div>'
+      : '<div class="bal-sub">次の付与日：' + esc(e.b['次回付与日']) + '</div>';
+  }
+  box.innerHTML = html;
+  box.style.display = 'block';
+}
+
+/* ---------- 社員番号でログイン（便利のため。ほかの人の情報を隠す仕組みではない） ---------- */
+// 最初はログイン画面だけを出し、社員番号が名簿（有給残シートの個人コード）と合えばアプリを出す。
+const CODE_KEY = 'kyuka_staff_code';
+let loginName = '';
+function loadSavedCode(){ try { return localStorage.getItem(CODE_KEY) || ''; } catch(e){ return ''; } }
+function saveCode(c){ try { if (c) localStorage.setItem(CODE_KEY, c); else localStorage.removeItem(CODE_KEY); } catch(e){} }
+function applyCode(raw, fromUser){
+  const code = String(raw||'').replace(/[０-９]/g, ch=>String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/\D/g, '');
+  const err = document.getElementById('code-err');
+  err.textContent = '';
+  if (!code){ if (fromUser) err.textContent = '社員番号を入れてください。'; return false; }
+  const b = balancesCache.find(x=>String(x['個人コード']) === code);
+  const sel = document.getElementById('f-name');
+  if (!b || ![...sel.options].some(o=>o.value === b['氏名'])){
+    if (fromUser){
+      if (!balancesCache.length) err.textContent = '読み込み中です。少し待ってからもう一度押してください。';
+      else if (b) err.textContent = b['氏名'] + ' さんは申請画面の名簿にいません（承認アプリから登録してください）。';
+      else err.textContent = 'この社員番号は見つかりません。';
+    }
+    return false;
+  }
+  loginName = b['氏名'];
+  saveCode(code);
+  sel.value = loginName;
+  document.getElementById('login-name').textContent = loginName + ' さん（' + code + '）';
+  document.getElementById('login-view').style.display = 'none';
+  document.getElementById('app-body').style.display = '';
+  renderMyRequests();
+  renderMyBalance();
+  renderCalendar();
+  return true;
+}
+function switchUser(){
+  loginName = '';
+  saveCode('');
+  document.getElementById('f-name').value = '';
+  document.getElementById('f-code').value = '';
+  document.getElementById('code-err').textContent = '';
+  document.getElementById('app-body').style.display = 'none';
+  document.getElementById('login-view').style.display = '';
+  resetForm();
+  renderMyRequests();
+  renderMyBalance();
+  window.scrollTo(0, 0);
+}
+document.getElementById('btn-code').addEventListener('click', ()=>applyCode(document.getElementById('f-code').value, true));
+document.getElementById('f-code').addEventListener('keydown', ev=>{ if (ev.key === 'Enter'){ ev.preventDefault(); applyCode(ev.target.value, true); } });
+document.getElementById('btn-switch').addEventListener('click', switchUser);
 
 function fillNameSelects(){
   const nameSel = document.getElementById('f-name');
