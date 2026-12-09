@@ -608,7 +608,8 @@ document.getElementById('btn-submit').addEventListener('click', async ()=>{
     dateFrom: dateFrom, dateTo: dateTo, days: days,
     dtFrom: dtFrom, dtTo: dtTo, hours: hours,
     reason: document.getElementById('f-reason').value,
-    remarks: document.getElementById('f-remarks').value
+    remarks: document.getElementById('f-remarks').value,
+    code: loginCode
   };
 
   const btn = document.getElementById('btn-submit');
@@ -685,7 +686,7 @@ function renderMyRequests(){
       if (!confirm('この申請を取り消しますか？\nこの操作は元に戻せません。')) return;
       btn.disabled = true; btn.textContent = '削除中...';
       try{
-        const res = await postAction('delete', { id: btn.dataset.id, name: name });
+        const res = await postAction('delete', { id: btn.dataset.id, name: name, code: loginCode });
         if (res.ok){
           await loadData();
           renderMyRequests();
@@ -711,11 +712,16 @@ async function loadData(){
 
     staffList = data.staff || [];
     requestsCache = data.requests || [];
-    balancesCache = data.balances || [];
+    balancesCache = [];
     status.textContent = '';
     status.style.display = 'none';
     fillNameSelects();
-    if (!loginName && loadSavedCode()) applyCode(loadSavedCode(), false);
+    if (loginCode){
+      const me = await postAction('me', { code: loginCode });
+      if (me.ok) applyMine(me);
+    } else if (!loginName && loadSavedCode()) {
+      await applyCode(loadSavedCode(), false);
+    }
     renderCalendar();
     renderMyRequests();
     renderMyBalance();
@@ -846,29 +852,44 @@ function renderMyBalance(){
   box.style.display = 'block';
 }
 
-/* ---------- 社員番号でログイン（便利のため。ほかの人の情報を隠す仕組みではない） ---------- */
+/* ---------- 社員番号でログイン ---------- */
 // 最初はログイン画面だけを出し、社員番号が名簿（有給残シートの個人コード）と合えばアプリを出す。
+// 照合は GAS で行う。GAS は、ほかの人の個人コード・有給残・事由・備考を返さない（2026-12-09 高野さん「手間を増やさず守る」）。
+// 申請・取消のときも社員番号を送り、GAS が本人かを確かめる。
 const CODE_KEY = 'kyuka_staff_code';
 let loginName = '';
+let loginCode = '';
+// GAS から受け取った本人の分（有給残・申請の全部の列）を入れる
+function applyMine(res){
+  balancesCache = res.balance ? [res.balance] : [];
+  requestsCache = requestsCache.filter(r=>r['氏名'] !== res.name).concat(res.requests || []);
+}
 function loadSavedCode(){ try { return localStorage.getItem(CODE_KEY) || ''; } catch(e){ return ''; } }
 function saveCode(c){ try { if (c) localStorage.setItem(CODE_KEY, c); else localStorage.removeItem(CODE_KEY); } catch(e){} }
-function applyCode(raw, fromUser){
+async function applyCode(raw, fromUser){
   const code = String(raw||'').replace(/[０-９]/g, ch=>String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/\D/g, '');
   const err = document.getElementById('code-err');
+  const btn = document.getElementById('btn-code');
   err.textContent = '';
   if (!code){ if (fromUser) err.textContent = '社員番号を入れてください。'; return false; }
-  const b = balancesCache.find(x=>String(x['個人コード']) === code);
-  const sel = document.getElementById('f-name');
-  if (!b || ![...sel.options].some(o=>o.value === b['氏名'])){
-    if (fromUser){
-      if (!balancesCache.length) err.textContent = '読み込み中です。少し待ってからもう一度押してください。';
-      else if (b) err.textContent = b['氏名'] + ' さんは申請画面の名簿にいません（承認アプリから登録してください）。';
-      else err.textContent = 'この社員番号は見つかりません。';
-    }
+  let res;
+  btn.disabled = true;
+  try { res = await postAction('me', { code }); }
+  catch(e){ if (fromUser) err.textContent = '通信できませんでした。通信を確かめて、もう一度押してください。'; return false; }
+  finally { btn.disabled = false; }
+  if (!res.ok){
+    if (fromUser) err.textContent = res.error || 'この社員番号は見つかりません。';
+    if (res.notFound && !fromUser) saveCode('');
     return false;
   }
-  loginName = b['氏名'];
+  loginName = res.name;
+  loginCode = code;
   saveCode(code);
+  applyMine(res);
+  const sel = document.getElementById('f-name');
+  if (![...sel.options].some(o=>o.value === loginName)){
+    const o = document.createElement('option'); o.value = loginName; o.textContent = loginName; sel.appendChild(o);
+  }
   sel.value = loginName;
   document.getElementById('login-name').textContent = loginName + ' さん（' + code + '）';
   document.getElementById('login-view').style.display = 'none';
@@ -880,7 +901,10 @@ function applyCode(raw, fromUser){
 }
 function switchUser(){
   loginName = '';
+  loginCode = '';
+  balancesCache = [];
   saveCode('');
+  loadData();
   document.getElementById('f-name').value = '';
   document.getElementById('f-code').value = '';
   document.getElementById('code-err').textContent = '';

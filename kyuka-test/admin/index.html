@@ -307,6 +307,14 @@
     cursor:pointer;
     font-family:inherit;
   }
+  .key-view{ border:2px solid var(--blue, #0A5295); }
+  .key-title{ font-weight:900; font-size:16px; margin-bottom:10px; }
+  .key-row{ display:flex; gap:8px; }
+  .key-row input{ flex:1; min-width:0; padding:10px; font-size:15px; border:1px solid var(--line); border-radius:8px; font-family:inherit; }
+  .key-btn{ padding:0 18px; border:none; border-radius:8px; background:var(--blue, #0A5295); color:#fff; font-weight:700; font-size:14px; font-family:inherit; cursor:pointer; }
+  .key-err{ color:var(--bad, #C0392B); font-size:12.5px; font-weight:700; margin-top:6px; }
+  .key-err:empty{ display:none; }
+  .key-hint{ font-size:11.5px; color:var(--muted); margin-top:6px; }
   .btn-approve{ background:var(--ok); color:#fff; }
   .btn-reject{ background:#fff; color:var(--bad); border:1px solid var(--bad) !important; }
   .btn-delete{ background:#fff; color:var(--muted); border:1px solid var(--line) !important; }
@@ -423,6 +431,17 @@
 </div>
 
 <main>
+
+  <!-- 承認用の合言葉（このPCで1回だけ。2026-12-09） -->
+  <div id="key-view" class="card key-view" style="display:none;">
+    <div class="key-title">承認用の合言葉を入れてください</div>
+    <div class="key-row">
+      <input type="password" id="f-admin-key" autocomplete="off" placeholder="合言葉" aria-label="承認用の合言葉">
+      <button type="button" id="btn-admin-key" class="key-btn">保存</button>
+    </div>
+    <div class="key-err" id="admin-key-err"></div>
+    <div class="key-hint">このPCで1回入れれば、次からは自動です。</div>
+  </div>
 
   <div id="bal-alert" class="bal-alert" style="display:none;" title="有給残を開く"></div>
 
@@ -564,6 +583,28 @@ let requestsCache = [];
 let managersList = [];
 let balancesCache = [];
 let selectedManagerName = '';
+
+/* ---------- 承認用の合言葉（2026-12-09 高野さん「使う人の手間は増やさず守る」） ---------- */
+// 承認・却下・直接登録・削除・全員分の一覧は、GAS が合言葉を確かめる。合言葉はこの端末に1回だけ入れて覚えさせる。
+// テスト版と本番は同じドメインなので、覚える場所の名前を分けている。
+const ADMIN_KEY_STORE = 'kyuka_admin_key_test';
+function getAdminKey(){ try { return localStorage.getItem(ADMIN_KEY_STORE) || ''; } catch(e){ return ''; } }
+function setAdminKey(k){ try { if (k) localStorage.setItem(ADMIN_KEY_STORE, k); else localStorage.removeItem(ADMIN_KEY_STORE); } catch(e){} }
+function showKeyView(message){
+  document.getElementById('key-view').style.display = '';
+  document.getElementById('admin-key-err').textContent = message || '';
+  document.getElementById('list-wrap').innerHTML = '<div class="empty">合言葉を入れると、申請の一覧が出ます。</div>';
+  document.getElementById('f-admin-key').focus();
+}
+function saveKeyFromInput(){
+  const k = document.getElementById('f-admin-key').value.trim();
+  if (!k){ document.getElementById('admin-key-err').textContent = '合言葉を入れてください。'; return; }
+  setAdminKey(k);
+  document.getElementById('f-admin-key').value = '';
+  loadData();
+}
+document.getElementById('btn-admin-key').addEventListener('click', saveKeyFromInput);
+document.getElementById('f-admin-key').addEventListener('keydown', ev=>{ if (ev.key === 'Enter'){ ev.preventDefault(); saveKeyFromInput(); } });
 const SUBTYPES = ['全日','午前半休','午後半休','時間休'];
 let mgrSubtype = '全日';
 
@@ -582,8 +623,10 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
 async function loadData(){
   const wrap = document.getElementById('list-wrap');
   try{
-    const res = await fetch(GAS_URL + '?action=list');
-    const data = await res.json();
+    if (!getAdminKey()){ showKeyView(''); return; }
+    const data = await postAction('adminList', {});
+    if (data.auth) return; // 合言葉の欄を出した（postAction の中）
+    document.getElementById('key-view').style.display = 'none';
     if (!data.ok){ wrap.innerHTML = '<div class="empty">読み込みエラー: '+(data.error||'')+'</div>'; return; }
 
     staffList = data.staff || [];
@@ -1035,14 +1078,16 @@ function renderManagerHolidays(){
 
 function doApprove(id){
   showConfirm('この申請を承認しますか？', async ()=>{
-    await postAction('approve', {id});
+    const res = await postAction('approve', {id});
+    if (!res.ok && !res.auth) alert('エラー: ' + (res.error || '承認できませんでした'));
     loadData();
     updateBadge();
   });
 }
 function doReject(id){
   showConfirm('この申請を却下しますか？', async ()=>{
-    await postAction('reject', {id});
+    const res = await postAction('reject', {id});
+    if (!res.ok && !res.auth) alert('エラー: ' + (res.error || '却下できませんでした'));
     loadData();
     updateBadge();
   });
@@ -1082,9 +1127,12 @@ async function postAction(action, payload){
   const res = await fetch(GAS_URL + '?action=' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // CORSプリフライト回避
-    body: JSON.stringify(payload)
+    body: JSON.stringify(Object.assign({}, payload, { key: getAdminKey() }))
   });
-  return res.json();
+  const data = await res.json();
+  // 合言葉が違う（作り直した など）ときは、覚えた合言葉を消して入れ直してもらう
+  if (data && data.auth){ setAdminKey(''); showKeyView(data.error); }
+  return data;
 }
 
 /* ---------- カレンダー ---------- */
