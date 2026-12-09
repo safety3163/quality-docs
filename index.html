@@ -285,6 +285,14 @@
   .empty-state .big{ font-size:15px; font-weight:700; color:var(--ink-2); }
 
   /* ---------- FAB ---------- */
+  /* 2026-12-09：編集用の合言葉を入れた端末（body.can-edit）だけ、追加・削除・要確認などのボタンを出す */
+  body:not(.can-edit) #addFab, body:not(.can-edit) .doc-actions{ display:none !important; }
+  .edit-sec{ margin-top:18px; padding-top:14px; border-top:1px solid var(--border); }
+  .edit-sec h3{ margin:0 0 8px; font-size:14px; }
+  .edit-row{ display:flex; gap:8px; }
+  .edit-row input{ flex:1; min-width:0; border:1.5px solid var(--border); border-radius:11px; padding:11px 13px; font-size:14.5px; font-family:inherit; outline:none; background:var(--surface); color:var(--ink); }
+  .edit-row input:focus{ border-color:var(--accent); }
+  .edit-row .btn{ flex:none; padding:11px 20px; }
   .fab{ position:fixed; right:20px; bottom:22px; z-index:30; display:flex; align-items:center; gap:8px;
     background:var(--accent); color:var(--accent-ink); border:none; border-radius:999px; padding:15px 22px 15px 18px;
     font-size:15px; font-weight:800; box-shadow:0 8px 24px rgba(20,30,25,.28); cursor:pointer; }
@@ -510,16 +518,13 @@
   }
 
   // ---------------- Location (拠点) ----------------
-  // There is no login system in this app (it's shared open access within
-  // the organization), so "which location is this device" is a per-device
-  // preference, not a real account. The employee number below is a light
-  // mistake-prevention check (so someone doesn't accidentally set the wrong
-  // location on a shared tablet) — NOT real security: this is client-side
-  // code, so the numbers are visible to anyone who inspects the page.
+  // 「この端末はどの拠点用か」の好み（自分の拠点の文書を先に出す）。ログインではない。
+  // 2026-12-09：前は社員番号で確かめていたが、番号が公開のコードに見えていて守りにならないのでやめた。
+  // 追加・削除などの守りは、下の「編集用の合言葉」で GAS が確かめる。
   var LOCATIONS = [
-    { name:'札幌機材センター', pin:'3516' },
-    { name:'東北機材センター', pin:'3163' },
-    { name:'四国機材センター', pin:'1138' }
+    { name:'札幌機材センター' },
+    { name:'東北機材センター' },
+    { name:'四国機材センター' }
   ];
   var MY_LOCATION_KEY = 'qdocs_my_location_v1';
   var LOC_FILTER_KEY = 'qdocs_loc_filter_v1'; // 'mine' | 'all'
@@ -625,9 +630,22 @@
   // Script Web Apps don't implement doOptions, so a preflighted request
   // fails outright. Code.gs reads the body via e.postData.contents and
   // JSON.parses it itself.
+  // ---------------- 編集用の合言葉（2026-12-09 高野さん「見るのは全員、追加などは特定の人だけ」） ----------------
+  // 追加・削除・要確認・確認済み・AI読み取りは GAS が合言葉を確かめる。合言葉は編集する人の端末に1回だけ入れて覚えさせる。
+  var EDIT_KEY_STORE = 'qdocs_edit_key_v1';
+  function getEditKey(){ try{ return localStorage.getItem(EDIT_KEY_STORE) || ''; }catch(e){ return ''; } }
+  function setEditKey(k){ try{ if(k) localStorage.setItem(EDIT_KEY_STORE, k); else localStorage.removeItem(EDIT_KEY_STORE); }catch(e){} applyEditMode(); }
+  function applyEditMode(){ document.body.classList.toggle('can-edit', !!getEditKey()); }
+  // 入れ方の違い（全角・小文字・空白・ハイフンの種類やあるなし）をそろえる。合言葉は「英大文字と数字4文字×4組をハイフンでつないだ形」
+  function normalizeEditKey(v){
+    var t = String(v || '').normalize('NFKC').toUpperCase().replace(/\s+/g, '').replace(/[‐-―−ーｰ－]/g, '-');
+    var plain = t.replace(/-/g, '');
+    if(/^[A-Z0-9]{16}$/.test(plain)) t = plain.match(/.{4}/g).join('-');
+    return t;
+  }
   function apiPost(action, payload, opts){
     opts = opts || {};
-    var body = { action: action };
+    var body = { action: action, key: getEditKey() };
     if(payload){
       for(var k in payload){ if(Object.prototype.hasOwnProperty.call(payload,k)) body[k] = payload[k]; }
     }
@@ -636,6 +654,13 @@
     return fetch(API_URL, fetchOpts).then(function(r){
       if(!r.ok) throw new Error('http '+r.status);
       return r.json();
+    }).then(function(json){
+      // 合言葉が違う（作り直した など）ときは、覚えた合言葉を消して、拠点の設定から入れ直してもらう
+      if(json && json.auth && action !== 'checkKey' && !json.busy){
+        setEditKey('');
+        showToast('編集用の合言葉が違います。「拠点」のボタンから入れ直してください。');
+      }
+      return json;
     });
   }
   function computeNewlyCritical(prevDocs, freshDocs){
@@ -1636,9 +1661,18 @@ rec.onend = function(){
         '</div>'+
         '<div class="sheet-body">'+
           '<div class="field"><label>拠点</label><select id="loc_select">'+options+'</select></div>'+
-          '<div class="field"><label>社員番号</label><input type="text" inputmode="numeric" id="loc_pin" placeholder="工場長の社員番号"></div>'+
-          '<span class="fhint">この端末が「どの拠点用か」を一度だけ設定します。ログインではなく、間違って他拠点扱いで登録してしまうのを防ぐための簡易確認です。設定後は自分の拠点の文書だけが優先的に表示され、必要なときは「全拠点表示」に切り替えられます。</span>'+
+          '<span class="fhint">この端末が「どの拠点用か」を設定します。設定後は自分の拠点の文書だけが優先的に表示され、必要なときは「全拠点表示」に切り替えられます。</span>'+
           '<div id="locError"></div>'+
+          '<div class="edit-sec">'+
+            '<h3>文書を追加・削除する人だけ</h3>'+
+            (getEditKey()
+              ? '<span class="fhint">この端末では、文書の追加・削除などができます。</span>'+
+                '<div style="margin-top:8px"><button class="btn secondary" id="editKeyClear">この端末で編集をやめる</button></div>'
+              : '<div class="edit-row"><input type="password" id="editKeyInput" name="qdocs-edit-phrase" autocomplete="new-password" readonly placeholder="編集用の合言葉">'+
+                '<button class="btn secondary" id="editKeySave">保存</button></div>'+
+                '<span class="fhint">この端末で1回入れれば、次からは自動です。見るだけの人は入れなくて大丈夫です。</span>'+
+                '<div id="editKeyError"></div>')+
+          '</div>'+
         '</div>'+
         '<div class="sheet-foot">'+
           (myLocation ? '<button class="btn secondary" id="clearLocBtn">設定を解除</button>' : '<button class="btn secondary" id="closeLocModal2">あとで</button>')+
@@ -1659,13 +1693,48 @@ rec.onend = function(){
       render();
       showToast('拠点の設定を解除しました（全拠点を表示します）。');
     });
+    var keyInput = document.getElementById('editKeyInput');
+    if(keyInput){
+      // ブラウザーが覚えたパスワードを自動で入れないように、さわるまで読み取り専用
+      ['focus','pointerdown'].forEach(function(ev){ keyInput.addEventListener(ev, function(){ keyInput.removeAttribute('readonly'); }); });
+      var saveKey = function(){
+        var k = normalizeEditKey(keyInput.value);
+        var kerr = document.getElementById('editKeyError');
+        if(!k){ kerr.innerHTML = '<div class="ai-note err">合言葉を入れてください。</div>'; return; }
+        var btn = document.getElementById('editKeySave');
+        btn.disabled = true;
+        apiPost('checkKey', { key: k }).then(function(resp){
+          btn.disabled = false;
+          if(resp && resp.ok){
+            setEditKey(k);
+            closeLocationModal();
+            render();
+            showToast('この端末で、文書の追加・削除などができるようになりました。');
+          } else {
+            keyInput.value = '';
+            kerr.innerHTML = '<div class="ai-note err">'+escapeHtml((resp && resp.error) || '合言葉が違います。')+'</div>';
+          }
+        }).catch(function(){
+          btn.disabled = false;
+          kerr.innerHTML = '<div class="ai-note err">通信できませんでした。もう一度押してください。</div>';
+        });
+      };
+      document.getElementById('editKeySave').addEventListener('click', saveKey);
+      keyInput.addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); saveKey(); } });
+    }
+    var keyClear = document.getElementById('editKeyClear');
+    if(keyClear) keyClear.addEventListener('click', function(){
+      setEditKey('');
+      closeLocationModal();
+      render();
+      showToast('この端末では、見るだけにしました。');
+    });
     document.getElementById('saveLocBtn').addEventListener('click', function(){
       var name = document.getElementById('loc_select').value;
-      var pin = document.getElementById('loc_pin').value.trim();
       var loc = LOCATIONS.filter(function(l){ return l.name===name; })[0];
       var err = document.getElementById('locError');
-      if(!loc || !pin || pin !== loc.pin){
-        err.innerHTML = '<div class="ai-note err">社員番号が正しくありません。工場長にご確認ください。</div>';
+      if(!loc){
+        err.innerHTML = '<div class="ai-note err">拠点を選んでください。</div>';
         return;
       }
       saveMyLocation(name);
@@ -2130,6 +2199,7 @@ rec.onend = function(){
 
   // ---------------- Init ----------------
   loadLocationPrefs();
+  applyEditMode();
   render(); // paint immediately with an empty/loading state — never block on the network
 
   if(apiConfigured()){
