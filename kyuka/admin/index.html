@@ -587,8 +587,16 @@ function showKeyView(message){
   document.getElementById('list-wrap').innerHTML = '<div class="empty">合言葉を入れると、申請の一覧が出ます。</div>';
   document.getElementById('f-admin-key').focus();
 }
+// 入れ方の違い（全角・小文字・空白・ハイフンの種類やあるなし）をそろえる（2026-12-09）
+// 合言葉は「英大文字と数字4文字×4組をハイフンでつないだ形」
+function normalizeAdminKey(v){
+  let s = String(v || '').normalize('NFKC').toUpperCase().replace(/\s+/g, '').replace(/[‐-―−ーｰ－]/g, '-');
+  const plain = s.replace(/-/g, '');
+  if (/^[A-Z0-9]{16}$/.test(plain)) s = plain.match(/.{4}/g).join('-');
+  return s;
+}
 function saveKeyFromInput(){
-  const k = document.getElementById('f-admin-key').value.trim();
+  const k = normalizeAdminKey(document.getElementById('f-admin-key').value);
   if (!k){ document.getElementById('admin-key-err').textContent = '合言葉を入れてください。'; return; }
   setAdminKey(k);
   document.getElementById('f-admin-key').value = '';
