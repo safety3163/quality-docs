@@ -427,7 +427,7 @@
   <div id="key-view" class="card key-view" style="display:none;">
     <div class="key-title">承認用の合言葉を入れてください</div>
     <div class="key-row">
-      <input type="password" id="f-admin-key" autocomplete="off" placeholder="合言葉" aria-label="承認用の合言葉">
+      <input type="password" id="f-admin-key" name="kyuka-approval-phrase" autocomplete="new-password" readonly placeholder="合言葉" aria-label="承認用の合言葉">
       <button type="button" id="btn-admin-key" class="key-btn">保存</button>
     </div>
     <div class="key-err" id="admin-key-err"></div>
@@ -584,8 +584,11 @@ function setAdminKey(k){ try { if (k) localStorage.setItem(ADMIN_KEY_STORE, k); 
 function showKeyView(message){
   document.getElementById('key-view').style.display = '';
   document.getElementById('admin-key-err').textContent = message || '';
+  // ブラウザーが覚えたパスワードを自動で入れないように、空にして、さわるまで読み取り専用にしておく（2026-12-09）
+  const keyInput = document.getElementById('f-admin-key');
+  keyInput.value = '';
+  keyInput.setAttribute('readonly', '');
   document.getElementById('list-wrap').innerHTML = '<div class="empty">合言葉を入れると、申請の一覧が出ます。</div>';
-  document.getElementById('f-admin-key').focus();
 }
 // 入れ方の違い（全角・小文字・空白・ハイフンの種類やあるなし）をそろえる（2026-12-09）
 // 合言葉は「英大文字と数字4文字×4組をハイフンでつないだ形」
@@ -603,6 +606,7 @@ function saveKeyFromInput(){
   loadData();
 }
 document.getElementById('btn-admin-key').addEventListener('click', saveKeyFromInput);
+['focus', 'pointerdown'].forEach(ev=>document.getElementById('f-admin-key').addEventListener(ev, e=>e.target.removeAttribute('readonly')));
 document.getElementById('f-admin-key').addEventListener('keydown', ev=>{ if (ev.key === 'Enter'){ ev.preventDefault(); saveKeyFromInput(); } });
 const SUBTYPES = ['全日','午前半休','午後半休','時間休'];
 let mgrSubtype = '全日';
