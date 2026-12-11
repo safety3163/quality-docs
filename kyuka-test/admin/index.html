@@ -554,7 +554,7 @@
   <section id="view-balance" class="view">
     <div class="card">
       <div style="font-weight:700; color:var(--blue-dark); margin-bottom:4px;">有給休暇の残り</div>
-      <div class="bal-note">勤怠システム（TimePro-VG）の「年休データ管理」の残合計を写した値から、基準日より後にこのアプリで承認した有給休暇（承認画面から直接登録した休みを含む）を引いた見込みです。基準日までに承認した分は勤怠システムに入っているとみなします。全日は土日を除いて数えます（祝日は引きすぎることがあります）。<br>時間休は、付与された有給の日数のうち上限（多くの人は40時間）まで、1時間単位で取れるものです。時間休で使った時間は有給の残りからも減ります（1日分は上限÷5日。多くの人は8時間、上限35時間の人は7時間）。「時間休 あと29:00／上限40:00」は、あと何時間を時間休で取れるか（勤怠システムの「取得可能」）と、その人の上限です。</div>
+      <div class="bal-note">勤怠システム（TimePro-VG）の「年休データ管理」の残合計を写した値から、休む日が基準日より後の、承認済みの有給休暇（承認画面から直接登録した休みを含む）を引いた見込みです。勤怠システムは休む日が来てから減るので、基準日までの日付の休みは勤怠システムに入っているとみなします。全日は土日を除いて数えます（祝日は引きすぎることがあります）。<br>時間休は、付与された有給の日数のうち上限（多くの人は40時間）まで、1時間単位で取れるものです。時間休で使った時間は有給の残りからも減ります（1日分は上限÷5日。多くの人は8時間、上限35時間の人は7時間）。「時間休 あと29:00／上限40:00」は、あと何時間を時間休で取れるか（勤怠システムの「取得可能」）と、その人の上限です。</div>
     </div>
     <div class="card" id="bal-list">
       <div class="loading">読み込み中...</div>
@@ -748,24 +748,30 @@ function findBalance(name){
 }
 // 有給休暇（と、承認者が承認画面から直接登録した「休み」）の量を分で返す。数えないものは null
 // 全日は土日を除いて数える（祝日は数えてしまう）。半休は0.5日、時間休は時間。
-function yukyuUsage(r, dayMin){
+// base（基準日）を渡すと、休む日が基準日より後の分だけを数える（基準日までの日は TimePro に入っているとみなす）。
+function yukyuUsage(r, dayMin, base){
   dayMin = dayMin || YUKYU_DAY_MIN;
   const cat = String(r['区分']||'');
   if (!/有給休暇/.test(cat) && cat !== '休み') return null;
   const detail = r['区分詳細'] || '';
   if (detail === '時間休'){
     const m = parseHM(r['時間']);
+    const day = ymd(r['開始日時'] || r['期間開始日']);
+    if (base && day && day <= base) return null;
     return m ? { min: m, hourMin: m } : null;
   }
   const a = ymd(r['期間開始日']); const b = ymd(r['期間終了日']) || a;
   if (!a) return null;
-  if (detail === '午前半休' || detail === '午後半休') return { min: dayMin/2, hourMin: 0 };
-  const n = weekdaysBetween(a, b);
+  if (detail === '午前半休' || detail === '午後半休') return (base && a <= base) ? null : { min: dayMin/2, hourMin: 0 };
+  let from = a;
+  if (base && from <= base){ from = new Date(base); from.setDate(from.getDate() + 1); }
+  if (from > b) return null;
+  const n = weekdaysBetween(from, b);
   return n ? { min: n * dayMin, hourMin: 0 } : null;
 }
-// 見込み＝TimePro の値 −（基準日より後に承認した分）。
-// TimePro は承認された届出を（先の日付でも）すぐ取得に入れるので、休む日ではなく承認した日で分ける。
-// 基準日までに承認した分は TimePro に入っているとみなす。未承認は「申請中」として別に数える。
+// 見込み＝TimePro の値 −（休む日が基準日より後の、承認済みの分）。
+// TimePro は休む日が来てから届出を入れるので減る（先の日付の休みはまだ入っていない。高野さんの説明 2026-12-11）。
+// 基準日までの日付の休みは TimePro に入っているとみなす。未承認は「申請中」として別に数える（同じく基準日より後の日付だけ）。
 function yukyuEstimate(name){
   const b = findBalance(name);
   if (!b) return null;
@@ -779,11 +785,7 @@ function yukyuEstimate(name){
     requestsCache.filter(r=>r['氏名']===name).forEach(r=>{
       const st = r['承認状況'] || '未承認';
       if (st === '却下') return;
-      if (st === '承認済み'){
-        const approved = ymd(r['承認日時']);
-        if (!approved || approved <= base) return;
-      }
-      const u = yukyuUsage(r, dayMin);
+      const u = yukyuUsage(r, dayMin, base);
       if (!u) return;
       if (st === '承認済み'){ used += u.min; usedHour += u.hourMin; } else { pend += u.min; }
     });
